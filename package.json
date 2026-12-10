@@ -1,6 +1,6 @@
 {
   "name": "anti-vpn",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "scripts": {
     "dev": "concurrently -k -n next,tsc,electron -c blue,yellow,green \"next dev -p 3123\" \"tsc -p tsconfig.electron.json -w --preserveWatchOutput\" \"wait-on tcp:3123 dist-electron/electron/main.js && electron .\"",

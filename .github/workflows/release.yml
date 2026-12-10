@@ -74,6 +74,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run fetch-core
+      - name: Tests (kill switch state machine + sing-box config check)
+        run: npm test
       - run: npm run dist -- --publish never
       - uses: actions/upload-artifact@v4
         with:

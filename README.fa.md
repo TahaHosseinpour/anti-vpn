@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.0/AntiVPN-Setup-1.1.0.exe"><b>⬇ ویندوز</b></a> · <a href="https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.0/AntiVPN-1.1.0-mac-arm64.dmg"><b>⬇ مک (Apple Silicon)</b></a> · <a href="https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.0/AntiVPN-1.1.0-mac-x64.dmg"><b>⬇ مک (Intel)</b></a> · <a href="https://github.com/TahaHosseinpour/anti-vpn/releases/latest">همه‌ی نسخه‌ها</a>
+  <a href="https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.1/AntiVPN-Setup-1.1.1.exe"><b>⬇ ویندوز</b></a> · <a href="https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.1/AntiVPN-1.1.1-mac-arm64.dmg"><b>⬇ مک (Apple Silicon)</b></a> · <a href="https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.1/AntiVPN-1.1.1-mac-x64.dmg"><b>⬇ مک (Intel)</b></a> · <a href="https://github.com/TahaHosseinpour/anti-vpn/releases/latest">همه‌ی نسخه‌ها</a>
 </p>
 
 <p align="center"><img src="docs/screenshot.png" alt="Anti VPN" width="860" /></p>
@@ -24,9 +24,9 @@
 
 | سیستم‌عامل | فایل |
 | --- | --- |
-| ویندوز ۱۰ و ۱۱ (۶۴ بیتی) | [AntiVPN-Setup-1.1.0.exe](https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.0/AntiVPN-Setup-1.1.0.exe) |
-| مک‌اواس ۱۲ به بالا، Apple Silicon (‏M1 و جدیدتر) | [AntiVPN-1.1.0-mac-arm64.dmg](https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.0/AntiVPN-1.1.0-mac-arm64.dmg) |
-| مک‌اواس ۱۲ به بالا، Intel | [AntiVPN-1.1.0-mac-x64.dmg](https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.0/AntiVPN-1.1.0-mac-x64.dmg) |
+| ویندوز ۱۰ و ۱۱ (۶۴ بیتی) | [AntiVPN-Setup-1.1.1.exe](https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.1/AntiVPN-Setup-1.1.1.exe) |
+| مک‌اواس ۱۲ به بالا، Apple Silicon (‏M1 و جدیدتر) | [AntiVPN-1.1.1-mac-arm64.dmg](https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.1/AntiVPN-1.1.1-mac-arm64.dmg) |
+| مک‌اواس ۱۲ به بالا، Intel | [AntiVPN-1.1.1-mac-x64.dmg](https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.1/AntiVPN-1.1.1-mac-x64.dmg) |
 
 ### ویندوز
 

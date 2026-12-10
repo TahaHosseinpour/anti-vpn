@@ -1,3 +1,11 @@
+## What's new
+
+**Kill Switch leak fix.** In earlier versions, the real IP could leak for a few seconds on every reconnect attempt (unstable network), when switching configs, changing settings or pressing *Reconnect now*: the VPN engine was stopped before its replacement was running. Now the running engine is never stopped while the Kill Switch protects you. A replacement comes up next to it on a second network interface first, and reconnect attempts keep the blocked tunnel in place.
+
+- IPv6 is always captured. With IPv6 off it is blocked inside the tunnel. On macOS, IPv6 previously bypassed the VPN on networks that provide it.
+- After an engine crash, the blocker starts right away and the app shows *Reconnecting* immediately.
+- Disconnecting during a reconnect no longer leaves an engine running.
+
 ## Downloads
 
 | Platform | File |
@@ -25,6 +33,14 @@ The `.zip` files are the same macOS app without the disk image.
 4. Open Anti VPN, add a config and connect. The first time, click **Grant permission** and enter your Mac password. This is needed once so the VPN can route all traffic.
 
 ---
+
+## تغییرات این نسخه
+
+**رفع نشت کیل‌سوییچ:** در نسخه‌های قبلی، در هر تلاش برای اتصال دوباره (مثلاً وقتی نت ناپایدار است)، موقع عوض کردن کانفیگ، تغییر تنظیمات یا زدن *Reconnect now*، IP واقعی می‌توانست چند ثانیه نشت کند. دلیلش این بود که موتور VPN قبل از بالا آمدن جایگزینش متوقف می‌شد. حالا تا وقتی کیل‌سوییچ از شما محافظت می‌کند، موتور در حال اجرا هیچ‌وقت متوقف نمی‌شود. موتور جدید اول روی یک رابط شبکه‌ی دوم کنار آن بالا می‌آید، و موقع اتصال دوباره همان تونلِ مسدود نگه داشته می‌شود.
+
+- IPv6 همیشه گرفته می‌شود و اگر خاموش باشد داخل تونل مسدود می‌شود. قبلاً در مک، روی شبکه‌هایی که IPv6 دارند، IPv6 از VPN رد نمی‌شد و مستقیم بیرون می‌رفت.
+- بعد از کرش موتور، مسدودکننده فوراً اجرا می‌شود و برنامه فوراً «در حال اتصال دوباره» نشان می‌دهد.
+- قطع کردن وسط اتصال دوباره دیگر موتوری را روشن باقی نمی‌گذارد.
 
 ## راهنمای نصب (فارسی)
 

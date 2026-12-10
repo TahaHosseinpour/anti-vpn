@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.0/AntiVPN-Setup-1.1.0.exe"><b>⬇ Windows</b></a> · <a href="https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.0/AntiVPN-1.1.0-mac-arm64.dmg"><b>⬇ macOS (Apple Silicon)</b></a> · <a href="https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.0/AntiVPN-1.1.0-mac-x64.dmg"><b>⬇ macOS (Intel)</b></a> · <a href="https://github.com/TahaHosseinpour/anti-vpn/releases/latest">All releases</a>
+  <a href="https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.1/AntiVPN-Setup-1.1.1.exe"><b>⬇ Windows</b></a> · <a href="https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.1/AntiVPN-1.1.1-mac-arm64.dmg"><b>⬇ macOS (Apple Silicon)</b></a> · <a href="https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.1/AntiVPN-1.1.1-mac-x64.dmg"><b>⬇ macOS (Intel)</b></a> · <a href="https://github.com/TahaHosseinpour/anti-vpn/releases/latest">All releases</a>
 </p>
 
 <p align="center"><img src="docs/screenshot.png" alt="Anti VPN screenshot" width="860" /></p>
@@ -22,9 +22,9 @@
 
 | Platform | File |
 | --- | --- |
-| Windows 10/11 (x64) | [AntiVPN-Setup-1.1.0.exe](https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.0/AntiVPN-Setup-1.1.0.exe) |
-| macOS 12+ Apple Silicon (M1 and later) | [AntiVPN-1.1.0-mac-arm64.dmg](https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.0/AntiVPN-1.1.0-mac-arm64.dmg) |
-| macOS 12+ Intel | [AntiVPN-1.1.0-mac-x64.dmg](https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.0/AntiVPN-1.1.0-mac-x64.dmg) |
+| Windows 10/11 (x64) | [AntiVPN-Setup-1.1.1.exe](https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.1/AntiVPN-Setup-1.1.1.exe) |
+| macOS 12+ Apple Silicon (M1 and later) | [AntiVPN-1.1.1-mac-arm64.dmg](https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.1/AntiVPN-1.1.1-mac-arm64.dmg) |
+| macOS 12+ Intel | [AntiVPN-1.1.1-mac-x64.dmg](https://github.com/TahaHosseinpour/anti-vpn/releases/download/v1.1.1/AntiVPN-1.1.1-mac-x64.dmg) |
 
 ### Windows
 
