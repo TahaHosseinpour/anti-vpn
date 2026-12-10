@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import type { ImportOptions, ImportResult, LogLine, Settings, SystemInfo } from "../shared/types";
 import { isAutostartEnabled, launchedAtLogin, setAutostart } from "./autostart";
 import { getCoreInfo, hasPrivilegedCore, installPrivilegedCore } from "./core";
+import { SingBoxDriver } from "./core-driver";
 import { notifyTransition, PROTOCOL } from "./notify";
 import { toLink } from "./parsers";
 import { pingProfiles } from "./ping";
@@ -306,7 +307,7 @@ app.whenReady().then(async () => {
   isAdmin = checkAdmin();
   store = new Store();
   profiles = new ProfileService(store, broadcastProfiles);
-  vpn = new VpnManager(store, () => isAdmin);
+  vpn = new VpnManager(store, () => isAdmin, new SingBoxDriver((level, msg) => pushLog(level, msg)));
   let lastState = vpn.state;
   vpn.on("state", (s) => {
     send("state", s);

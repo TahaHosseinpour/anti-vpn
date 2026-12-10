@@ -1,7 +1,6 @@
 // Connection state machine, health monitoring, kill switch and traffic accounting.
 
 import { EventEmitter } from "node:events";
-import { existsSync } from "node:fs";
 import type {
   Profile,
   PublicIpInfo,
@@ -10,15 +9,30 @@ import type {
   TrafficSnapshot,
   VpnState,
 } from "../shared/types";
-import { ClashApi, CoreProcess, corePath, freePort, randomSecret, tunnelCorePath } from "./core";
-import { buildBlockerConfig, buildTunnelConfig, PROXY_TAG } from "./singbox-config";
-import { Store, todayKey } from "./store";
+import { todayKey } from "./dates";
+import type { CoreDriver, CoreHandle, CoreMode, TunSlot } from "./engine";
+import type { Store } from "./store";
 
-const HEALTH_INTERVAL = 10_000;
+export interface VpnTiming {
+  healthInterval: number;
+  /** Delay before each reconnect attempt (the last value repeats when the kill switch is on). */
+  backoff: number[];
+  /** Timeouts of the two delay probes that verify a fresh tunnel. */
+  verifyTimeouts: [number, number];
+  healthTimeout: number;
+}
+
+export const DEFAULT_TIMING: VpnTiming = {
+  healthInterval: 10_000,
+  backoff: [3_000, 5_000, 10_000, 15_000, 30_000],
+  verifyTimeouts: [6_000, 8_000],
+  healthTimeout: 6_000,
+};
+
 const HEALTH_FAILS_BEFORE_DOWN = 2;
-/** Delay before each reconnect attempt (the last value repeats when the kill switch is on). */
-const BACKOFF = [3_000, 5_000, 10_000, 15_000, 30_000];
 const MAX_RECONNECTS = 5;
+/** With the kill switch on, every Nth reconnect attempt replaces the core instead of only probing it. */
+const RESTART_EVERY = 3;
 const HISTORY = 120;
 
 /** Turns raw core / network errors into a short sentence for the UI. */
@@ -35,8 +49,6 @@ export function friendlyError(raw: string): string {
   return "Could not establish the VPN connection.";
 }
 
-type Mode = "tunnel" | "blocker";
-
 export interface VpnEvents {
   state: (s: VpnState) => void;
   traffic: (t: TrafficSnapshot) => void;
@@ -46,9 +58,12 @@ export interface VpnEvents {
 
 export class VpnManager extends EventEmitter {
   state: VpnState = { status: "disconnected", blocking: false };
-  private core: CoreProcess | null = null;
-  private api: ClashApi | null = null;
-  private mode: Mode | null = null;
+  /** The core that currently captures traffic (tunnel or kill-switch blocker). */
+  private core: CoreHandle | null = null;
+  /** Profile the running tunnel core was built from (null for the blocker). */
+  private coreProfileId: string | null = null;
+  /** Slot of the most recently started core; the next core uses the other one. */
+  private lastSlot: TunSlot = 1;
   /** Profile the user wants to be connected to (null = user wants VPN off). */
   private desired: string | null = null;
   private healthTimer: NodeJS.Timeout | null = null;
@@ -56,16 +71,31 @@ export class VpnManager extends EventEmitter {
   private healthFails = 0;
   private stopTraffic: (() => void) | null = null;
   private op = 0; // increments on every connect/disconnect so stale async work can bail out
-  private busy = false;
+  /** Number of start/verify sequences in flight (health checks pause meanwhile). */
+  private busy = 0;
+  /** Serializes every start/stop of a core, so two never race for the same TUN slot. */
+  private coreLock: Promise<unknown> = Promise.resolve();
+  private attempt = 0;
 
   history: TrafficSample[] = [];
   snapshot: TrafficSnapshot | null = null;
 
   constructor(
-    private store: Store,
+    private store: Pick<Store, "settings" | "profiles" | "stats">,
     private isAdmin: () => boolean,
+    private driver: CoreDriver,
+    opts: { timing?: VpnTiming; fetchPublicIp?: () => Promise<PublicIpInfo | null> } = {},
   ) {
     super();
+    this.timing = opts.timing ?? DEFAULT_TIMING;
+    this.lookupPublicIp = opts.fetchPublicIp ?? fetchPublicIp;
+  }
+
+  private timing: VpnTiming;
+  private lookupPublicIp: () => Promise<PublicIpInfo | null>;
+
+  private get mode(): CoreMode | null {
+    return this.core?.mode ?? null;
   }
 
   private log(level: "info" | "warn" | "error", msg: string) {
@@ -90,7 +120,7 @@ export class VpnManager extends EventEmitter {
   async connect(profileId: string): Promise<void> {
     const p = this.profile(profileId);
     if (!p) throw new Error("Config not found");
-    if (!existsSync(corePath())) throw new Error("CORE_MISSING");
+    if (!this.driver.available()) throw new Error("CORE_MISSING");
     if (!this.isAdmin()) throw new Error("ADMIN_REQUIRED");
 
     const op = ++this.op;
@@ -106,8 +136,6 @@ export class VpnManager extends EventEmitter {
       reconnect: undefined,
       publicIp: undefined,
     });
-    await this.stopCore();
-    if (op !== this.op) return;
 
     p.lastUsedAt = Date.now();
     this.store.settings.data.lastProfileId = p.id;
@@ -115,6 +143,8 @@ export class VpnManager extends EventEmitter {
     this.store.profiles.save();
     this.emit("profileUpdated", p);
 
+    // A core that is already running (another config, or the blocker) keeps capturing
+    // traffic until the new tunnel has replaced it.
     await this.bringUp(op, true);
   }
 
@@ -124,7 +154,7 @@ export class VpnManager extends EventEmitter {
     this.attempt = 0;
     this.clearTimers();
     if (this.state.status !== "disconnected") this.setState({ status: "disconnecting", reconnect: undefined, phase: undefined });
-    await this.stopCore();
+    await this.exclusive(() => this.stopCoreLocked());
     if (op !== this.op) return;
     this.endSession();
     this.setState({
@@ -144,9 +174,7 @@ export class VpnManager extends EventEmitter {
     if (!this.desired || this.state.status !== "reconnecting") return;
     const op = ++this.op;
     this.clearTimers();
-    await this.stopCore();
-    if (op !== this.op) return;
-    await this.attemptReconnect(op);
+    await this.retry(op);
   }
 
   /** Called when settings that affect the running config change (exceptions, DNS...). */
@@ -157,25 +185,22 @@ export class VpnManager extends EventEmitter {
       await this.disconnect();
       return;
     }
-    if (this.busy) return;
     const op = ++this.op;
     this.log("info", "Settings changed, restarting tunnel");
     this.clearTimers();
-    await this.stopCore();
-    if (op !== this.op) return;
+    // The new core is built with the new settings and replaces the running one without a gap.
     await this.bringUp(op, false);
   }
 
   async shutdown() {
+    ++this.op;
     this.desired = null;
     this.clearTimers();
-    await this.stopCore();
+    await this.exclusive(() => this.stopCoreLocked());
     this.endSession();
   }
 
-  // ---------------- internals ----------------
-
-  private attempt = 0;
+  // ---------------- core lifecycle ----------------
 
   private clearTimers() {
     if (this.healthTimer) clearInterval(this.healthTimer);
@@ -183,82 +208,118 @@ export class VpnManager extends EventEmitter {
     this.healthTimer = this.retryTimer = null;
   }
 
-  private async stopCore() {
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.coreLock.then(fn, fn);
+    this.coreLock = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Stops the current core. Only for when traffic should be released. Call inside `exclusive`. */
+  private async stopCoreLocked() {
     this.stopTraffic?.();
     this.stopTraffic = null;
     const c = this.core;
     this.core = null;
-    this.api = null;
-    this.mode = null;
+    this.coreProfileId = null;
     if (c) await c.stop();
   }
 
-  private async startCore(mode: Mode, profile?: Profile): Promise<{ ok: boolean; error?: string }> {
-    const port = await freePort();
-    const secret = randomSecret();
-    const opts = { clashPort: port, clashSecret: secret, logLevel: "warn" };
-    const config = mode === "tunnel" && profile ? buildTunnelConfig(profile, this.settings, opts) : buildBlockerConfig(this.settings, opts);
-    const proc = new CoreProcess({
-      exe: tunnelCorePath(),
-      name: mode,
-      config,
-      onLog: (l) => this.log(/FATAL|ERROR/.test(l) ? "error" : /WARN/.test(l) ? "warn" : "info", l),
-      onExit: (code) => this.onCoreExit(proc, code),
+  /**
+   * Make-before-break: starts a new core on the other TUN slot while the current one keeps
+   * capturing traffic, and stops the old core only once the new one owns the traffic.
+   * If the new core fails to start, the old one stays in place.
+   */
+  private replaceCore(op: number, mode: CoreMode, profile?: Profile): Promise<{ ok: boolean; error?: string }> {
+    return this.exclusive(async () => {
+      if (op !== this.op) return { ok: false, error: "cancelled" };
+      const old = this.core;
+      const slot: TunSlot = old ? (old.slot === 0 ? 1 : 0) : this.lastSlot === 0 ? 1 : 0;
+      let handle: CoreHandle | null = null;
+      const res = await this.driver.start({
+        mode,
+        profile,
+        settings: this.settings,
+        slot,
+        onLog: (l) => this.log(/FATAL|ERROR/.test(l) ? "error" : /WARN/.test(l) ? "warn" : "info", l),
+        onExit: (code) => this.onCoreExit(handle, code),
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      handle = res.core;
+      if (!res.core.running) return { ok: false, error: res.core.lastError() || "sing-box exited while starting" };
+      if (op !== this.op && (this.desired === null || this.core)) {
+        // Superseded while starting (disconnect, another connect...) and something else
+        // still captures traffic, or nothing needs to: never leave it running.
+        await res.core.stop();
+        return { ok: false, error: "cancelled" };
+      }
+      // Otherwise adopt it, even when superseded: if the old core died meanwhile, this one is
+      // the only thing that can capture traffic, and the newer operation will replace it.
+      this.core = res.core;
+      this.coreProfileId = mode === "tunnel" && profile ? profile.id : null;
+      this.lastSlot = slot;
+      this.startTrafficStream(res.core);
+      if (old && old !== res.core) await old.stop(true);
+      return op === this.op ? { ok: true } : { ok: false, error: "cancelled" };
     });
-    proc.start();
-    const api = new ClashApi(port, secret);
-    const ready = await api.ready(10000);
-    if (!ready || !proc.running) {
-      const error = proc.lastError() || "sing-box failed to start";
-      await proc.stop();
-      return { ok: false, error };
-    }
-    this.core = proc;
-    this.api = api;
-    this.mode = mode;
-    this.startTrafficStream(api);
-    return { ok: true };
   }
 
-  /** Starts the tunnel for `desired` and verifies it. */
+  /** True when the running core is a live tunnel for the profile the user wants. */
+  private tunnelForDesired(): boolean {
+    return !!this.core?.running && this.core.mode === "tunnel" && this.coreProfileId === this.desired;
+  }
+
+  /** Starts (or replaces) the tunnel for `desired` and verifies it. */
   private async bringUp(op: number, initial: boolean) {
     const p = this.profile(this.desired);
     if (!p) return;
-    this.busy = true;
+    this.busy++;
     try {
       if (this.state.status !== "reconnecting") this.setState({ phase: "starting" });
-      const res = await this.startCore("tunnel", p);
+      const res = await this.replaceCore(op, "tunnel", p);
       if (op !== this.op) return;
       if (!res.ok) {
         this.log("error", `Tunnel failed to start: ${res.error}`);
-        await this.handleDown(op, friendlyError(res.error ?? ""), res.error ?? "", true, initial);
+        await this.handleDown(op, friendlyError(res.error ?? ""), res.error ?? "", initial);
         return;
       }
       this.log("info", `Tunnel started with "${p.name}"`);
       if (this.state.status !== "reconnecting") this.setState({ phase: "connecting" });
-      // Verify the server actually works (the first request also completes the handshake).
-      let ms = await this.api!.delay(PROXY_TAG, this.settings.pingUrl, 6000);
-      if (op !== this.op) return;
-      if (ms < 0) {
-        if (this.state.status !== "reconnecting") this.setState({ phase: "verifying" });
-        ms = await this.api!.delay(PROXY_TAG, this.settings.pingUrl, 8000);
-      }
-      if (op !== this.op) return;
-      if (ms < 0) {
-        const detail = this.core?.lastError() ?? "";
-        await this.handleDown(op, detail ? friendlyError(detail) : "The server is not responding.", detail, false, initial);
-        return;
-      }
-      this.onUp(p, ms, initial);
+      await this.verify(op, p, initial);
     } finally {
-      this.busy = false;
+      this.busy--;
     }
+  }
+
+  /** Checks that the running tunnel reaches the internet; goes to handleDown if not. */
+  private async verify(op: number, p: Profile, initial: boolean) {
+    const core = this.core;
+    if (!core) {
+      await this.handleDown(op, "The VPN engine stopped unexpectedly.", "", initial);
+      return;
+    }
+    const [t1, t2] = this.timing.verifyTimeouts;
+    // The first request also completes the handshake.
+    let ms = await core.delay(this.settings.pingUrl, t1);
+    if (op !== this.op) return;
+    if (ms < 0) {
+      if (this.state.status !== "reconnecting") this.setState({ phase: "verifying" });
+      ms = await core.delay(this.settings.pingUrl, t2);
+    }
+    if (op !== this.op) return;
+    if (ms < 0) {
+      const detail = core.lastError();
+      await this.handleDown(op, detail ? friendlyError(detail) : "The server is not responding.", detail, initial);
+      return;
+    }
+    this.onUp(p, ms, initial);
   }
 
   private onUp(p: Profile, ms: number, fresh: boolean) {
     const wasReconnecting = this.state.status === "reconnecting";
     this.healthFails = 0;
     this.attempt = 0;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     p.ping = ms;
     p.pingAt = Date.now();
     this.emit("profileUpdated", p);
@@ -282,15 +343,17 @@ export class VpnManager extends EventEmitter {
   /**
    * The VPN is supposed to be on but isn't working.
    * - First connect attempt with the kill switch off: give up and report the error.
-   * - Otherwise: reconnect with backoff. With the kill switch on, traffic stays blocked meanwhile
-   *   and retries never stop; with it off, traffic is released and we try MAX_RECONNECTS times.
+   * - Kill switch off: release traffic and retry up to MAX_RECONNECTS times.
+   * - Kill switch on: traffic must stay captured the whole time. A running tunnel for the
+   *   wanted profile already fails closed (its proxy is unreachable), so it is kept; otherwise
+   *   the blocker takes over. Retries never stop and never tear the capture down.
    */
-  private async handleDown(op: number, reason: string, detail: string, coreFailed: boolean, initial: boolean) {
+  private async handleDown(op: number, reason: string, detail: string, initial: boolean) {
     if (op !== this.op || !this.desired) return;
     const ks = this.settings.killSwitch.enabled;
 
     if ((initial && !ks) || (!ks && !this.settings.autoReconnect) || (!ks && this.attempt >= MAX_RECONNECTS)) {
-      await this.stopCore();
+      await this.exclusive(() => this.stopCoreLocked());
       if (op !== this.op) return;
       this.endSession();
       this.desired = null;
@@ -309,19 +372,20 @@ export class VpnManager extends EventEmitter {
     }
 
     if (ks) {
-      // Keep traffic blocked: the tunnel fails closed by itself; if the core died, run the blocker.
-      if (coreFailed || !this.core) {
-        await this.stopCore();
-        const b = await this.startCore("blocker");
+      const c = this.core;
+      if (!c?.running || (c.mode === "tunnel" && this.coreProfileId !== this.desired)) {
+        const b = await this.replaceCore(op, "blocker");
+        if (op !== this.op) return;
         if (!b.ok) this.log("error", `Kill switch blocker failed: ${b.error}`);
       }
     } else {
-      await this.stopCore(); // release the internet while we wait
+      await this.exclusive(() => this.stopCoreLocked()); // release the internet while we wait
     }
     if (op !== this.op) return;
 
     this.attempt++;
-    const delay = BACKOFF[Math.min(this.attempt - 1, BACKOFF.length - 1)];
+    const backoff = this.timing.backoff;
+    const delay = backoff[Math.min(this.attempt - 1, backoff.length - 1)];
     this.log("warn", `VPN down (${detail || reason}). Reconnect attempt ${this.attempt} in ${delay / 1000}s.`);
     this.setState({
       status: "reconnecting",
@@ -332,21 +396,42 @@ export class VpnManager extends EventEmitter {
       publicIp: undefined,
       reconnect: { attempt: this.attempt, max: ks ? 0 : MAX_RECONNECTS, nextAt: Date.now() + delay },
     });
-    if (this.mode === "tunnel") this.startHealth(); // may detect recovery before the timer fires
+    if (this.tunnelForDesired()) this.startHealth(); // may detect recovery before the timer fires
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
       if (op !== this.op) return;
-      void (async () => {
-        await this.stopCore();
-        if (op !== this.op) return;
-        await this.attemptReconnect(op);
-      })();
+      void this.retry(op);
     }, delay);
   }
 
-  private async attemptReconnect(op: number) {
-    this.log("info", `Reconnecting (attempt ${this.attempt})...`);
+  /**
+   * One reconnect attempt. sing-box dials the server again for every new connection, so a
+   * running tunnel recovers by itself once the network is back: usually a probe is enough.
+   * Every RESTART_EVERY attempts (or when no usable tunnel is running) a fresh core replaces
+   * the current one, again without a gap.
+   */
+  private async retry(op: number) {
+    const p = this.profile(this.desired);
+    if (op !== this.op || !p) return;
     this.setState({ phase: "connecting" });
+    if (this.settings.killSwitch.enabled && this.tunnelForDesired() && this.attempt % RESTART_EVERY !== 0) {
+      const core = this.core!;
+      this.busy++;
+      try {
+        const ms = await core.delay(this.settings.pingUrl, this.timing.verifyTimeouts[1]);
+        if (op !== this.op) return;
+        if (ms >= 0) {
+          this.onUp(p, ms, false);
+          return;
+        }
+        await this.handleDown(op, this.state.error ?? "The connection was lost.", core.lastError(), false);
+      } finally {
+        this.busy--;
+      }
+      return;
+    }
+    this.log("info", `Reconnecting (attempt ${this.attempt})...`);
     await this.bringUp(op, false);
   }
 
@@ -354,17 +439,15 @@ export class VpnManager extends EventEmitter {
     if (this.healthTimer) clearInterval(this.healthTimer);
     const op = this.op;
     this.healthTimer = setInterval(async () => {
-      if (op !== this.op || !this.api || this.mode !== "tunnel" || this.busy) return;
-      const ms = await this.api.delay(PROXY_TAG, this.settings.pingUrl, 6000);
-      if (op !== this.op) return;
+      const core = this.core;
+      if (op !== this.op || !core || !this.tunnelForDesired() || this.busy) return;
+      const ms = await core.delay(this.settings.pingUrl, this.timing.healthTimeout);
+      if (op !== this.op || core !== this.core) return;
       if (ms >= 0) {
         this.healthFails = 0;
         if (this.state.status === "reconnecting") {
           const p = this.profile(this.desired);
-          if (p) {
-            if (this.retryTimer) clearTimeout(this.retryTimer);
-            this.onUp(p, ms, false);
-          }
+          if (p) this.onUp(p, ms, false);
         }
         return;
       }
@@ -372,32 +455,34 @@ export class VpnManager extends EventEmitter {
       if (++this.healthFails >= HEALTH_FAILS_BEFORE_DOWN) {
         if (this.healthTimer) clearInterval(this.healthTimer);
         this.healthTimer = null;
-        await this.api?.closeAllConnections();
-        await this.handleDown(op, "The connection was lost.", this.core?.lastError() ?? "", false, false);
+        await core.closeAllConnections();
+        await this.handleDown(op, "The connection was lost.", core.lastError(), false);
       }
-    }, HEALTH_INTERVAL);
+    }, this.timing.healthInterval);
   }
 
-  private onCoreExit(proc: CoreProcess, code: number | null) {
-    if (proc !== this.core) return; // stopped intentionally
+  private onCoreExit(proc: CoreHandle | null, code: number | null) {
+    if (!proc || proc !== this.core) return; // stopped intentionally
     const detail = `sing-box exited (code ${code}): ${proc.lastError()}`;
     this.log("error", detail);
     this.core = null;
-    this.api = null;
-    this.mode = null;
+    this.coreProfileId = null;
     this.stopTraffic?.();
     this.stopTraffic = null;
     if (!this.desired) return;
     const op = ++this.op;
     this.clearTimers();
-    void this.handleDown(op, "The VPN engine stopped unexpectedly.", detail, true, false);
+    // Never keep showing "connected" while the replacement starts.
+    this.setState({ status: "reconnecting", blocking: this.settings.killSwitch.enabled, phase: undefined, publicIp: undefined });
+    // With the kill switch on this starts the blocker right away.
+    void this.handleDown(op, "The VPN engine stopped unexpectedly.", detail, false);
   }
 
   // ---------------- public IP ----------------
 
   private async refreshPublicIp(p: Profile) {
     const op = this.op;
-    const info = await fetchPublicIp();
+    const info = await this.lookupPublicIp();
     if (!info || op !== this.op || this.state.status !== "connected") return;
     this.setState({ publicIp: info });
     if (info.countryCode && p.country !== info.countryCode) {
@@ -427,7 +512,7 @@ export class VpnManager extends EventEmitter {
     this.store.stats.save();
   }
 
-  private startTrafficStream(api: ClashApi) {
+  private startTrafficStream(api: CoreHandle) {
     this.stopTraffic?.();
     const stop = api.streamTraffic(
       (up, down) => this.onSample(up, down),

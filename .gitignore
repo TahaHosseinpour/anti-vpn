@@ -44,3 +44,4 @@ next-env.d.ts
 /release/
 /resources/bin/
 /public/flags/
+/dist-test/

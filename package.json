@@ -12,6 +12,7 @@
     "fetch-core": "node scripts/fetch-core.mjs",
     "lint": "eslint",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test --test-concurrency=1 \"dist-test/tests/**/*.test.js\"",
     "postinstall": "node scripts/copy-flags.mjs",
     "dist:mac": "npm run fetch-core -- --force && node scripts/copy-flags.mjs && npm run build && electron-builder --mac"
   },

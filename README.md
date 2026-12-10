@@ -116,7 +116,19 @@ The app runs as your user. On the first connect it asks for your password with t
 
 ## How the Kill Switch works
 
-When the VPN is on, sing-box captures all traffic through a TUN interface with strict routing. If the server stops responding, traffic simply fails instead of falling back to your real connection. If the engine itself stops, a "blocker" configuration takes over until the VPN is back. Exceptions are routed directly, before the VPN. When you disconnect on purpose, everything is released.
+When the VPN is on, sing-box captures all traffic through a TUN interface with strict routing. IPv4 and IPv6 are both captured. With IPv6 turned off, IPv6 is rejected inside the tunnel, never left to the normal network. If the server stops responding, traffic simply fails instead of falling back to your real connection. Exceptions are routed directly, before the VPN. When you disconnect on purpose, everything is released.
+
+The TUN, its routes and its firewall rules exist only while a sing-box process runs, so with the Kill Switch on the running core is never stopped while protection is needed. It is only **replaced**:
+
+- **Reconnecting** keeps the running tunnel. It already fails closed, and sing-box dials the server again for every new connection, so most attempts only check whether the server answers again. Every few attempts a fresh core is tried.
+- **A fresh core, a config switch or a settings change** starts the new core on a second TUN interface (`AntiVPN` / `AntiVPN-2`, with different addresses) next to the running one. The old core is stopped only once the new interface is up (make-before-break). On a handover the old core is killed without route cleanup: on macOS a clean exit deletes routes by destination, which would remove the new core's routes.
+- **If the engine crashes**, a "blocker" configuration (captures everything, rejects all but exceptions) starts immediately. Later the tunnel replaces it the same way.
+
+### Testing the Kill Switch
+
+`npm test` runs the state machine against a simulated engine and network (unstable network, crashes, failed starts, config switches, settings changes and randomized sequences). It asserts that traffic is never left uncaptured while the Kill Switch is on. When sing-box is installed (`npm run fetch-core`), it also validates every generated config with `sing-box check`.
+
+On a real machine, `scripts/leak-test.mjs` watches for leaks. Run `node scripts/leak-test.mjs learn` while disconnected, then connect with the Kill Switch on and run `node scripts/leak-test.mjs watch`. Break the network meanwhile, or on Windows (elevated) add `--drop <VPN server IP>` to block the server in Windows Firewall periodically. Any answer showing your real IPv4/IPv6 address is reported as a leak.
 
 ## Licenses
 

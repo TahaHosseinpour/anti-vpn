@@ -2,13 +2,30 @@
 
 import { isIP } from "node:net";
 import type { Profile, Settings } from "../shared/types";
+import type { TunSlot } from "./engine";
 
 type Json = Record<string, unknown>;
 
 export const PROXY_TAG = "proxy";
 export const PINGER_EXE = process.platform === "win32" ? "antivpn-pinger.exe" : "antivpn-pinger";
-/** macOS only accepts utunN names, so let sing-box pick one there. */
-export const TUN_NAME = process.platform === "darwin" ? undefined : "AntiVPN";
+
+export interface TunSlotInfo {
+  /** Interface name; undefined on macOS, which only accepts utunN names chosen by the system. */
+  name?: string;
+  inet4: string;
+  inet6: string;
+}
+
+/**
+ * Each slot has its own interface name and addresses, so a replacement core can bring
+ * its TUN up while the previous one still holds the routes (no unprotected gap).
+ */
+export function tunSlot(slot: TunSlot, platform: NodeJS.Platform = process.platform): TunSlotInfo {
+  const name = platform === "darwin" ? undefined : slot === 0 ? "AntiVPN" : "AntiVPN-2";
+  return slot === 0
+    ? { name, inet4: "172.19.0.1", inet6: "fdfe:dcba:9876::1" }
+    : { name, inet4: "172.19.0.5", inet6: "fdfe:dcba:9876::5" };
+}
 
 export interface ParsedExceptions {
   domains: string[];
@@ -42,12 +59,17 @@ function exceptionRule(ex: ParsedExceptions, extra: Json): Json[] {
   return rules;
 }
 
-function tunInbound(s: Settings): Json {
+function tunInbound(s: Settings, slot: TunSlot): Json {
+  const t = tunSlot(slot);
   return {
     type: "tun",
     tag: "tun-in",
-    interface_name: TUN_NAME,
-    address: s.ipv6 ? ["172.19.0.1/30", "fdfe:dcba:9876::1/126"] : ["172.19.0.1/30"],
+    interface_name: t.name,
+    // IPv6 is always captured, even when the IPv6 setting is off. Without an IPv6 address
+    // sing-box adds no ::/0 route, so on macOS (where strict_route does nothing) IPv6
+    // traffic would leave through the real network with the real address. When IPv6 is
+    // off it is rejected by a route rule instead.
+    address: [`${t.inet4}/30`, `${t.inet6}/126`],
     mtu: s.mtu || 9000,
     auto_route: true,
     strict_route: true,
@@ -56,7 +78,10 @@ function tunInbound(s: Settings): Json {
 }
 
 function profileNode(p: Profile, tag: string): Json {
-  return { ...p.config, tag };
+  const node: Json = { ...p.config, tag };
+  // A detour could chain the profile to another outbound (e.g. "direct"): never allowed.
+  delete node.detour;
+  return node;
 }
 
 function remoteDnsServer(s: Settings): Json {
@@ -73,6 +98,13 @@ export interface BuildOptions {
   clashPort: number;
   clashSecret: string;
   logLevel?: string;
+  /** TUN slot (tunnel and blocker configs only). Defaults to 0. */
+  slot?: TunSlot;
+}
+
+/** Rejects IPv6 inside the tunnel when IPv6 is turned off (it is captured, never leaked). */
+function ipv6Rules(s: Settings): Json[] {
+  return s.ipv6 ? [] : [{ ip_version: 6, action: "reject" }];
 }
 
 /** Full tunnel: everything goes through the profile, exceptions + LAN go direct. */
@@ -88,7 +120,7 @@ export function buildTunnelConfig(p: Profile, s: Settings, o: BuildOptions): Jso
       final: "remote",
       strategy,
     },
-    inbounds: [tunInbound(s)],
+    inbounds: [tunInbound(s, o.slot ?? 0)],
     outbounds: [...(p.kind === "outbound" ? [node] : []), { type: "direct", tag: "direct" }],
     endpoints: p.kind === "endpoint" ? [node] : [],
     route: {
@@ -98,6 +130,7 @@ export function buildTunnelConfig(p: Profile, s: Settings, o: BuildOptions): Jso
         { process_name: [PINGER_EXE], outbound: "direct" },
         { ip_is_private: true, outbound: "direct" },
         ...exceptionRule(ex, { outbound: "direct" }),
+        ...ipv6Rules(s),
       ],
       final: PROXY_TAG,
       auto_detect_interface: true,
@@ -126,7 +159,7 @@ export function buildBlockerConfig(s: Settings, o: BuildOptions): Json {
       ],
       final: "local",
     },
-    inbounds: [tunInbound(s)],
+    inbounds: [tunInbound(s, o.slot ?? 0)],
     outbounds: [{ type: "direct", tag: "direct" }],
     route: {
       rules: [

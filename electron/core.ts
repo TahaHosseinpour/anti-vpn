@@ -267,7 +267,8 @@ export class CoreProcess {
     return line.replace(/^.*?(FATAL|ERROR)\[\d+\]\s*/, "").trim();
   }
 
-  async stop(): Promise<void> {
+  /** `signal` defaults to SIGTERM (graceful: sing-box removes its routes). */
+  async stop(signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
     if (!this.proc || this.exited) return;
     const p = this.proc;
     this.opts.onExit = undefined;
@@ -286,7 +287,7 @@ export class CoreProcess {
       });
       // On Windows there are no signals: kill() terminates the process, and sing-box's TUN
       // routes are tied to the adapter, so they disappear with it.
-      p.kill();
+      p.kill(signal);
     });
   }
 }
